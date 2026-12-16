@@ -88,6 +88,7 @@ class TabSpectre(QWidget):
         self.btn_stop = QPushButton("ARRÊTER")
         self.btn_stop.setObjectName("BoutonStop")
         self.bar = QProgressBar()
+        self.bar.setTextVisible(False)       # « 100 % » illisible sur le bleu ; l'état est écrit dessous
         self.lbl_run = state_label("à l'arrêt", "neutre")
         fl.addWidget(QLabel("Objet :"), 0, 0)
         fl.addWidget(self.ed_obj, 0, 1, 1, 2)

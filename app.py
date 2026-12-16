@@ -15,7 +15,7 @@ from typing import Dict, Optional
 from PyQt6.QtCore import QSettings, Qt, QTimer
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
                              QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
-                             QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget, QCompleter)
+                             QScrollArea, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget, QCompleter)
 
 import ekos_link as EK
 import theme95
@@ -715,6 +715,16 @@ class TabCible(QWidget):
 
 
 # ====================================================================== fenêtre
+def defilante(page: QWidget) -> QScrollArea:
+    """Page qui défile si la fenêtre est trop basse, au lieu de tasser les gros boutons les uns sur les autres."""
+    zone = QScrollArea()
+    zone.setWidget(page)
+    zone.setWidgetResizable(True)
+    zone.setFrameShape(QScrollArea.Shape.NoFrame)
+    zone.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    return zone
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -731,8 +741,8 @@ class MainWindow(QMainWindow):
         self.t_cible = TabCible(self.e)
         self.t_guide = TabGuidage(self.e)
         self.t_spec = TabSpectre(self.e)
-        self.tabs.addTab(self.t_conn, "Connexion")
-        self.tabs.addTab(self.t_cible, "Cible")
+        self.tabs.addTab(defilante(self.t_conn), "Connexion")
+        self.tabs.addTab(defilante(self.t_cible), "Cible")
         self.tabs.addTab(self.t_guide, "Fente et guidage")
         self.tabs.addTab(self.t_spec, "Spectre")
         self.t_spec.guidage = self.t_guide
