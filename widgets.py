@@ -24,6 +24,10 @@ class Bus(QObject):
     spec_done = pyqtSignal(object, str)            # image empilée (ou None), message
     goto_done = pyqtSignal(bool)
     disconnected = pyqtSignal()
+    ekos_state = pyqtSignal(str, str)              # texte, genre (ok, attente, erreur, neutre)
+    ekos_profiles = pyqtSignal(object)             # liste des profils Ekos
+    ekos_ready = pyqtSignal(str, int)              # serveur INDI d'Ekos prêt : machine, port
+    ekos_flow_end = pyqtSignal()
 
 
 class Sunken(QFrame):

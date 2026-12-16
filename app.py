@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -17,11 +18,13 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGridLayout, QGr
                              QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget, QCompleter)
 
 import ekos_link as EK
+import theme95
 from indi_client import Camera, GuidePort, IndiClient, Mount
 from widgets import Bus, set_state, state_label, title_label
 
 ICI = os.path.dirname(os.path.abspath(__file__))
 SIMU_PORT = 7625
+DONNEES = os.path.join(os.path.expanduser("~"), ".local", "share", "spectro_ekos")
 
 
 class Etat:
@@ -60,6 +63,9 @@ class TabConnexion(QWidget):
         super().__init__()
         self.e = etat
         self.simu_proc: Optional[subprocess.Popen] = None
+        self.kstars_proc: Optional[subprocess.Popen] = None   # KStars lancé par Spectro Ekos
+        self.kstars_hidden = False
+        self.flow_busy = False
         lay = QVBoxLayout(self)
 
         # --- Ekos
@@ -68,17 +74,29 @@ class TabConnexion(QWidget):
         self.lbl_ekos = state_label("KStars : ?", "neutre")
         self.cb_profil = QComboBox()
         self.btn_profils = QPushButton("Actualiser")
-        self.btn_start_ekos = QPushButton("Démarrer Ekos avec ce profil")
-        f1.addWidget(QLabel("État :"), 0, 0)
-        f1.addWidget(self.lbl_ekos, 0, 1, 1, 2)
+        self.btn_start_ekos = QPushButton("DÉMARRER EKOS")
+        self.btn_start_ekos.setObjectName("BoutonGo")
+        self.btn_show_kstars = QPushButton("MONTRER KSTARS")
+        self.btn_show_kstars.setToolTip("Met KStars et Ekos à l'écran (pour créer ou changer un profil). "
+                                        "S'il tournait caché, il redémarre : Ekos et la connexion sont coupés un instant.")
+        self.ck_auto = QCheckBox("Démarrer KStars et Ekos tout seuls à l'ouverture")
+        self.ck_auto.setChecked(self.e.settings.value("ekos/auto", "true") == "true")
+        self.ck_cache = QCheckBox("KStars et Ekos cachés (en arrière-plan, sans fenêtre)")
+        self.ck_cache.setChecked(self.e.settings.value("ekos/cache", "true") == "true")
+        f1.addWidget(self.lbl_ekos, 0, 0, 1, 3)
         f1.addWidget(QLabel("Profil Ekos :"), 1, 0)
         f1.addWidget(self.cb_profil, 1, 1)
         f1.addWidget(self.btn_profils, 1, 2)
-        f1.addWidget(self.btn_start_ekos, 2, 1, 1, 2)
+        f1.addWidget(self.btn_start_ekos, 2, 0, 1, 2)
+        f1.addWidget(self.btn_show_kstars, 2, 2)
+        f1.addWidget(self.ck_auto, 3, 0, 1, 3)
+        f1.addWidget(self.ck_cache, 4, 0, 1, 3)
+        f1.setColumnStretch(1, 1)
         aide = QLabel("Le profil Ekos doit contenir la monture, la caméra de fente et la caméra spectre. "
-                      "Ekos et Spectro Ekos se partagent ensuite les mêmes appareils.")
+                      "Ekos et Spectro Ekos se partagent ensuite les mêmes appareils. "
+                      "Si KStars manque, il est téléchargé et installé (mot de passe demandé une fois).")
         aide.setWordWrap(True)
-        f1.addWidget(aide, 3, 0, 1, 3)
+        f1.addWidget(aide, 5, 0, 1, 3)
         lay.addWidget(g1)
 
         # --- INDI
@@ -88,7 +106,7 @@ class TabConnexion(QWidget):
         self.sp_port = QSpinBox()
         self.sp_port.setRange(1, 65535)
         self.sp_port.setValue(int(self.e.settings.value("indi/port", 7624)))
-        self.btn_connect = QPushButton("Se connecter")
+        self.btn_connect = QPushButton("SE CONNECTER")
         self.lbl_indi = state_label("non connecté", "neutre")
         self.btn_simu = QPushButton("Essayer avec le simulateur")
         self.btn_simu.setToolTip("Lance un faux télescope (monture + 2 caméras) sur le port 7625 "
@@ -113,7 +131,7 @@ class TabConnexion(QWidget):
         f3.addRow("Caméra de fente (guidage) :", self.cb_slit)
         f3.addRow("Caméra spectre :", self.cb_spec)
         f3.addRow("Impulsions de guidage par :", self.cb_port)
-        self.btn_use = QPushButton("Utiliser ces appareils")
+        self.btn_use = QPushButton("UTILISER CES APPAREILS")
         f3.addRow("", self.btn_use)
         self.lbl_devs = QLabel("")
         self.lbl_devs.setWordWrap(True)
@@ -123,6 +141,13 @@ class TabConnexion(QWidget):
 
         self.btn_profils.clicked.connect(self.refresh_ekos)
         self.btn_start_ekos.clicked.connect(self.start_ekos)
+        self.btn_show_kstars.clicked.connect(self.show_kstars)
+        self.ck_auto.toggled.connect(lambda on: self.e.settings.setValue("ekos/auto", "true" if on else "false"))
+        self.ck_cache.toggled.connect(lambda on: self.e.settings.setValue("ekos/cache", "true" if on else "false"))
+        self.e.bus.ekos_state.connect(lambda t, k: set_state(self.lbl_ekos, t, k))
+        self.e.bus.ekos_profiles.connect(self._fill_profiles)
+        self.e.bus.ekos_ready.connect(self._ekos_ready)
+        self.e.bus.ekos_flow_end.connect(self._flow_end)
         self.btn_connect.clicked.connect(self.toggle_connect)
         self.btn_simu.clicked.connect(self.start_simu)
         self.btn_use.clicked.connect(self.use_devices)
@@ -130,41 +155,231 @@ class TabConnexion(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh_devices)
         self.timer.start(2000)
-        QTimer.singleShot(200, self.refresh_ekos)
+        self.timer_ekos = QTimer(self)
+        self.timer_ekos.timeout.connect(lambda: None if self.flow_busy else self.refresh_ekos())
+        self.timer_ekos.start(5000)
+        if self.ck_auto.isChecked():
+            QTimer.singleShot(300, lambda: self.run_flow(self.e.settings.value("ekos/profil", "") or None))
+        else:
+            QTimer.singleShot(200, self.refresh_ekos)
 
     # ---------------------------------------------------------------- Ekos
-    def refresh_ekos(self) -> None:
-        if not EK.kstars_running():
-            set_state(self.lbl_ekos, "KStars n'est pas lancé", "erreur")
-            return
+    def _fill_profiles(self, names) -> None:
         cur = self.cb_profil.currentText() or self.e.settings.value("ekos/profil", "")
-        self.cb_profil.clear()
-        self.cb_profil.addItems(EK.ekos_profiles())
+        if [self.cb_profil.itemText(i) for i in range(self.cb_profil.count())] != list(names):
+            self.cb_profil.blockSignals(True)
+            self.cb_profil.clear()
+            self.cb_profil.addItems(list(names))
+            self.cb_profil.blockSignals(False)
         if cur:
             self.cb_profil.setCurrentText(cur)
+
+    def refresh_ekos(self) -> None:
+        if not EK.kstars_running():
+            set_state(self.lbl_ekos, "KStars n'est pas lancé" if EK.kstars_command() else "KStars n'est pas installé",
+                      "erreur")
+            return
+        self._fill_profiles(EK.ekos_profiles())
         es, ind = EK.ekos_status()
+        cache = " (caché)" if self.kstars_hidden and self.kstars_proc is not None else ""
         if es == 2 and ind == 2:
-            set_state(self.lbl_ekos, "Ekos démarré, appareils INDI prêts", "ok")
+            set_state(self.lbl_ekos, "Ekos démarré, appareils INDI prêts" + cache, "ok")
         elif es in (1, 2):
-            set_state(self.lbl_ekos, f"Ekos {EK.STATUS.get(es, '?')}, INDI {EK.STATUS.get(ind, '?')}", "attente")
+            set_state(self.lbl_ekos, f"Ekos {EK.STATUS.get(es, '?')}, INDI {EK.STATUS.get(ind, '?')}" + cache, "attente")
         elif es == 3 or ind == 3:
             set_state(self.lbl_ekos, "Ekos ou INDI en erreur", "erreur")
         else:
-            set_state(self.lbl_ekos, "KStars lancé, Ekos à l'arrêt", "neutre")
+            set_state(self.lbl_ekos, "KStars lancé, Ekos à l'arrêt" + cache, "neutre")
 
     def start_ekos(self) -> None:
         p = self.cb_profil.currentText()
-        if not p:
+        if p:
+            self.e.settings.setValue("ekos/profil", p)
+        self.run_flow(p or None)
+
+    def show_kstars(self) -> None:
+        if self.flow_busy:
             return
-        self.e.settings.setValue("ekos/profil", p)
-        if EK.ekos_start(p):
-            self.e.log(f"Ekos démarre avec le profil « {p} »")
-            for d in (2000, 5000, 9000):
-                QTimer.singleShot(d, self.refresh_ekos)
-            if self.sp_port.value() == SIMU_PORT:
-                self.sp_port.setValue(7624)
-        else:
-            self.e.log("Ekos n'a pas pu démarrer (profil introuvable ?)")
+        if EK.kstars_running() and not (self.kstars_hidden and self.kstars_proc is not None):
+            self.e.log("KStars est déjà à l'écran (lancé hors de Spectro Ekos)")
+            return
+        if EK.kstars_running():
+            r = QMessageBox.question(self, "KStars", "KStars tourne caché. Il va redémarrer à l'écran : "
+                                     "Ekos et la connexion aux appareils sont coupés un instant.\n\nContinuer ?")
+            if r != QMessageBox.StandardButton.Yes:
+                return
+            self.e.client.disconnect()
+            self.on_disconnected()
+        self.run_flow(self.cb_profil.currentText() or self.e.settings.value("ekos/profil", "") or None,
+                      hidden=False, restart=True)
+
+    def run_flow(self, profile: Optional[str], hidden: Optional[bool] = None, restart: bool = False) -> None:
+        """Installe KStars s'il manque, le lance (caché ou non), démarre Ekos et prépare la connexion INDI.
+        Tout se passe dans un fil à part : la fenêtre reste utilisable."""
+        if self.flow_busy:
+            return
+        self.flow_busy = True
+        self.btn_start_ekos.setEnabled(False)
+        self.btn_show_kstars.setEnabled(False)
+        hide = self.ck_cache.isChecked() if hidden is None else hidden
+        threading.Thread(target=self._flow, args=(profile, hide, restart), daemon=True).start()
+
+    def _flow(self, profile: Optional[str], hidden: bool, restart: bool) -> None:
+        b = self.e.bus
+        try:
+            # 1. KStars installé ?
+            if EK.kstars_command() is None:
+                cmd = EK.install_command()
+                if cmd is None:
+                    b.ekos_state.emit("KStars manque : l'installer à la main", "erreur")
+                    self.e.log("KStars n'est pas installé et aucun moyen d'installation n'a été trouvé "
+                               "(apt, dnf, pacman ou flatpak).")
+                    return
+                b.ekos_state.emit("Téléchargement de KStars et Ekos (quelques minutes)…", "attente")
+                self.e.log("KStars n'est pas installé : téléchargement et installation de KStars, Ekos et INDI")
+                if not self._install(cmd):
+                    return
+            # 2. KStars lancé ?
+            if restart and EK.kstars_running():
+                b.ekos_state.emit("Arrêt de KStars caché…", "attente")
+                EK.kstars_quit()
+                for _ in range(40):
+                    time.sleep(0.5)
+                    if not EK.kstars_running():
+                        break
+                time.sleep(1.0)
+            if not EK.kstars_running():
+                first = EK.kstars_first_run()
+                if first and hidden:
+                    hidden = False
+                    self.e.log("Premier lancement de KStars : il s'ouvre à l'écran pour ses questions "
+                               "(lieu d'observation…). Y répondre, Spectro Ekos attend.")
+                b.ekos_state.emit("Lancement de KStars" + (" caché" if hidden else "") + "…", "attente")
+                journal_k = os.path.join(DONNEES, "kstars.log")
+                debut = os.path.getsize(journal_k) if os.path.exists(journal_k) else 0
+                EK.DEMARRAGE.set()
+                proc = EK.start_kstars(hidden, journal_k)
+                if proc is None:
+                    b.ekos_state.emit("KStars introuvable", "erreur")
+                    return
+                self.kstars_proc, self.kstars_hidden = proc, hidden
+                self.e.log(f"KStars lancé {'caché, sans fenêtre' if hidden else 'à l’écran'} (pid {proc.pid})")
+                limite = time.time() + (600 if first else 120)
+                # KStars répond sur D-Bus dès la 1re seconde, mais tout autre appel pendant qu'il
+                # charge ses catalogues le fait planter (3.6.2) : on attend la fin de son démarrage,
+                # en ne lui envoyant que des « ping »
+                while not (EK.kstars_running() and EK.kstars_loaded(journal_k, debut)):
+                    if proc.poll() is not None:
+                        b.ekos_state.emit("KStars s'est arrêté au démarrage", "erreur")
+                        self.e.log(f"KStars s'est arrêté tout de suite (code {proc.returncode}), "
+                                   f"voir {os.path.join(DONNEES, 'kstars.log')}")
+                        self.kstars_proc = None
+                        return
+                    if time.time() > limite:
+                        b.ekos_state.emit("KStars ne répond pas", "erreur")
+                        return
+                    time.sleep(0.5)
+                time.sleep(2.0)
+                EK.DEMARRAGE.clear()
+            # 3. profil
+            names: list = []
+            for _ in range(20):
+                names = EK.ekos_profiles()
+                if names:
+                    break
+                time.sleep(0.5)
+            b.ekos_profiles.emit(names)
+            if profile not in names:
+                vrais = [n for n in names if n.lower() != "simulators"]
+                profile = vrais[0] if len(vrais) == 1 else None
+            if not profile:
+                b.ekos_state.emit("Choisir le profil Ekos, puis DÉMARRER EKOS", "attente")
+                self.e.log("Plusieurs profils Ekos (ou aucun) : en choisir un puis toucher DÉMARRER EKOS. "
+                           "Pour en créer un : MONTRER KSTARS, puis Ekos.")
+                return
+            # 4. Ekos
+            host, port = EK.profile_server(profile)
+            es, _ind = EK.ekos_status()
+            if es not in (1, 2):
+                b.ekos_state.emit(f"Démarrage d'Ekos (profil « {profile} »)…", "attente")
+                if not EK.ekos_start(profile):
+                    b.ekos_state.emit(f"Ekos refuse le profil « {profile} »", "erreur")
+                    return
+                self.e.log(f"Ekos démarre avec le profil « {profile} »")
+            # 5. serveur INDI prêt ?
+            limite = time.time() + 90
+            while True:
+                try:
+                    socket.create_connection((host, port), timeout=2).close()
+                    break
+                except OSError:
+                    pass
+                es, ind = EK.ekos_status()
+                if es == 3 or ind == 3:
+                    b.ekos_state.emit("Ekos ou INDI en erreur", "erreur")
+                    self.e.log("Ekos n'a pas pu démarrer INDI. MONTRER KSTARS pour lire son message.")
+                    return
+                if time.time() > limite:
+                    b.ekos_state.emit("Le serveur INDI ne répond pas", "erreur")
+                    self.e.log(f"Pas de serveur INDI sur {host}:{port} après 90 s. Ekos attend peut-être "
+                               "une réponse : MONTRER KSTARS pour voir.")
+                    return
+                time.sleep(1.0)
+            b.ekos_state.emit(f"Ekos démarré (profil « {profile} »)", "ok")
+            b.ekos_ready.emit(host, port)
+        except Exception as exc:          # le fil ne doit jamais mourir en silence
+            b.ekos_state.emit("Erreur au démarrage de KStars / Ekos", "erreur")
+            self.e.log(f"Démarrage de KStars / Ekos : {exc}")
+        finally:
+            EK.DEMARRAGE.clear()
+            b.ekos_flow_end.emit()
+
+    def _install(self, cmd) -> bool:
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, errors="replace")
+        except OSError as exc:
+            self.e.bus.ekos_state.emit("Installation impossible", "erreur")
+            self.e.log(f"Installation de KStars : {exc}")
+            return False
+        assert p.stdout is not None
+        for line in p.stdout:
+            line = line.strip()
+            if line:
+                self.e.log("  " + line)
+        p.wait()
+        if p.returncode in (126, 127) and cmd[0] == "pkexec":
+            self.e.bus.ekos_state.emit("Installation annulée (mot de passe)", "erreur")
+            self.e.log("Installation de KStars annulée : le mot de passe n'a pas été donné.")
+            return False
+        if p.returncode != 0 or EK.kstars_command() is None:
+            self.e.bus.ekos_state.emit("Installation de KStars ratée", "erreur")
+            self.e.log(f"Installation de KStars ratée (code {p.returncode}), voir le journal ci-dessus.")
+            return False
+        self.e.log("KStars, Ekos et INDI sont installés")
+        return True
+
+    def _flow_end(self) -> None:
+        self.flow_busy = False
+        self.btn_start_ekos.setEnabled(True)
+        self.btn_show_kstars.setEnabled(True)
+
+    def _ekos_ready(self, host: str, port: int) -> None:
+        if self.e.client.connected:
+            self.e.log("Ekos est prêt ; Spectro Ekos était déjà connecté ailleurs, il y reste.")
+            return
+        self.ed_host.setText(host)
+        self.sp_port.setValue(port)
+        self.toggle_connect()
+
+    def quit_kstars_if_mine(self) -> None:
+        """À la fermeture : un KStars caché lancé par Spectro Ekos est fermé (sinon il resterait invisible)."""
+        if self.kstars_proc is not None and self.kstars_hidden and self.kstars_proc.poll() is None:
+            EK.kstars_quit()
+            try:
+                self.kstars_proc.wait(8)
+            except subprocess.TimeoutExpired:
+                self.kstars_proc.terminate()
 
     # ---------------------------------------------------------------- INDI
     def toggle_connect(self) -> None:
@@ -184,14 +399,14 @@ class TabConnexion(QWidget):
         self.e.client.on_message = lambda d, m: self.e.log(f"[{d}] {m}" if d else m)
         self.e.client.on_disconnect = lambda: self.e.bus.disconnected.emit()
         set_state(self.lbl_indi, f"connecté à {host}:{port}", "ok")
-        self.btn_connect.setText("Se déconnecter")
+        self.btn_connect.setText("SE DÉCONNECTER")
         self.e.log(f"Connecté au serveur INDI {host}:{port}")
         QTimer.singleShot(1200, self.refresh_devices)
         QTimer.singleShot(2500, self.auto_use)
 
     def on_disconnected(self) -> None:
         set_state(self.lbl_indi, "non connecté", "neutre")
-        self.btn_connect.setText("Se connecter")
+        self.btn_connect.setText("SE CONNECTER")
         self.e.mount = self.e.slit_cam = self.e.spec_cam = self.e.port = None
 
     def start_simu(self) -> None:
@@ -323,7 +538,8 @@ class TabCible(QWidget):
         f1 = QGridLayout(g1)
         self.ed_nom = QLineEdit()
         self.ed_nom.setPlaceholderText("Véga, M 57, Arcturus, HD 172167…")
-        self.btn_chercher = QPushButton("Chercher dans KStars")
+        self.btn_chercher = QPushButton("CHERCHER")
+        self.btn_chercher.setToolTip("Cherche le nom dans les catalogues de KStars")
         self.ck_internet = QCheckBox("Chercher aussi sur Internet")
         self.cb_liste = QComboBox()
         self.cb_cat = QComboBox()
@@ -357,13 +573,16 @@ class TabCible(QWidget):
         f2.addWidget(QLabel("Déc :"), 1, 2)
         f2.addWidget(self.ed_dec, 1, 3)
         f2.addWidget(self.lbl_j2000, 2, 0, 1, 4)
-        self.btn_goto = QPushButton("Envoyer le GoTo")
-        self.btn_stop = QPushButton("Arrêter la monture")
+        self.btn_goto = QPushButton("ENVOYER LE GOTO")
+        self.btn_goto.setObjectName("BoutonGo")
+        self.btn_stop = QPushButton("ARRÊTER LA MONTURE")
+        self.btn_stop.setObjectName("BoutonStop")
         self.btn_kstars = QPushButton("Montrer dans KStars")
+        self.btn_kstars.setToolTip("Centre la carte du ciel de KStars sur la cible (KStars doit être à l'écran)")
         hb = QHBoxLayout()
-        hb.addWidget(self.btn_goto)
-        hb.addWidget(self.btn_stop)
-        hb.addWidget(self.btn_kstars)
+        hb.addWidget(self.btn_goto, 2)
+        hb.addWidget(self.btn_stop, 2)
+        hb.addWidget(self.btn_kstars, 1)
         f2.addLayout(hb, 3, 0, 1, 4)
         lay.addWidget(g2)
 
@@ -388,6 +607,7 @@ class TabCible(QWidget):
         self.btn_stop.clicked.connect(self.stop)
         self.btn_kstars.clicked.connect(lambda: EK.show_in_kstars(self.e.target_name) if self.e.target_name else None)
         self.e.bus.goto_done.connect(self._goto_done)
+        self.e.bus.ekos_flow_end.connect(self.refresh_list)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh_mount)
         self.timer.start(1000)
@@ -529,11 +749,12 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.statusBar().showMessage("Prêt")
         self.e.bus.log.connect(self._log)
+        theme95.listes_tactiles(self)
         g = self.e.settings.value("fenetre/geom")
         if g is not None:
             self.restoreGeometry(g)
         else:
-            self.resize(1280, 860)
+            self.resize(1500, 1000)
 
     def _log(self, msg: str) -> None:
         line = f"{time.strftime('%H:%M:%S')}  {msg}"
@@ -553,4 +774,5 @@ class MainWindow(QMainWindow):
         self.e.settings.setValue("fenetre/geom", self.saveGeometry())
         self.t_conn.stop_simu()
         self.e.client.disconnect()
+        self.t_conn.quit_kstars_if_mine()
         super().closeEvent(ev)

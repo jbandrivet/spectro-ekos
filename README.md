@@ -7,6 +7,17 @@ extraction, étalonnage en longueur d'onde, enregistrement.
 C'est une fenêtre à part. Elle se branche sur le serveur INDI lancé par Ekos :
 Ekos et Spectro Ekos voient la même monture et les mêmes caméras.
 
+À l'ouverture, Spectro Ekos fait tout seul :
+
+1. si KStars manque, il le télécharge et l'installe avec Ekos et les pilotes
+   INDI (le mot de passe est demandé une fois) ;
+2. il lance KStars **caché**, en arrière-plan, sans fenêtre ;
+3. il démarre Ekos avec le dernier profil utilisé ;
+4. il se connecte au serveur INDI d'Ekos et reprend les appareils choisis.
+
+Boutons et champs sont gros (44 px de haut, texte 15 px), comme l'écran
+tactile de SpectroBox : utilisables au doigt ou avec des gants.
+
 Site : https://jbandrivet.github.io/spectrobox/ekos.html
 
 > **Attention** : Spectro Ekos a seulement été essayé avec son simulateur,
@@ -14,8 +25,10 @@ Site : https://jbandrivet.github.io/spectrobox/ekos.html
 
 ## Installer
 
-Il faut un PC sous Linux avec KStars et Ekos, INDI (paquet `indi-bin`) et un
-Python 3 récent (essayé avec Python 3.14).
+Il faut un PC sous Linux et un Python 3 récent (essayé avec Python 3.14).
+KStars, Ekos et INDI sont installés par Spectro Ekos s'ils manquent :
+dépôt INDI (`ppa:mutlaqja/ppa`) sur Ubuntu, sinon paquets de la distribution
+(apt, dnf, pacman), sinon Flatpak.
 
 ```bash
 git clone https://github.com/jbandrivet/spectro-ekos.git
@@ -34,9 +47,11 @@ fausses caméras sur le port 7625 (dossier `simulateur/`). Ekos n'est pas touch�
 
 ## Déroulé d'une soirée
 
-1. **Connexion** : démarrer Ekos avec un profil qui contient la monture, la
-   caméra de fente et la caméra spectre, puis « Se connecter » (port 7624).
-   Choisir les appareils et « Utiliser ces appareils ».
+1. **Connexion** : rien à faire d'habitude, KStars et Ekos démarrent seuls.
+   La première fois : choisir le profil Ekos qui contient la monture, la
+   caméra de fente et la caméra spectre, puis DÉMARRER EKOS. Pour créer ce
+   profil : MONTRER KSTARS (KStars redémarre à l'écran), puis Ekos.
+   Choisir les appareils et UTILISER CES APPAREILS (gardés pour la suite).
 2. **Cible** : taper le nom (Véga, M 57…), « Chercher dans KStars », puis
    « Envoyer le GoTo ». Jamais de Sync.
 3. **Fente et guidage** :
@@ -63,9 +78,16 @@ pas et attend.
 
 ## À savoir
 
-- Les images prises par Spectro Ekos arrivent aussi dans Ekos, qui peut
-  ouvrir son afficheur FITS à chaque pose. Pour l'éviter : Configuration de
-  KStars, page FITS, décocher l'afficheur FITS.
+- KStars caché : lancé par Spectro Ekos sans fenêtre, il est fermé à la
+  fermeture de Spectro Ekos. Un KStars ouvert à la main, ou montré par
+  MONTRER KSTARS, reste ouvert. La case « KStars et Ekos cachés » et la case
+  « Démarrer tout seuls » se décochent dans l'onglet Connexion.
+- Au tout premier lancement de KStars, il s'ouvre à l'écran pour ses
+  questions (lieu d'observation…), même si la case « cachés » est cochée.
+- Les images prises par Spectro Ekos arrivent aussi dans Ekos. Quand KStars
+  est à l'écran, il peut ouvrir son afficheur FITS à chaque pose ; caché, il
+  n'ouvre rien.
+- Journal de KStars caché : `~/.local/share/spectro_ekos/kstars.log`.
 - Ne pas faire tourner le guidage d'Ekos en même temps que celui-ci : un
   message prévient s'il semble actif.
 - Réglages gardés dans `~/.config/SpectroEkos/`, journal dans
@@ -76,13 +98,13 @@ pas et attend.
 | Fichier | Rôle |
 |---|---|
 | `main.py` | démarrage |
-| `theme95.py` | habillage Windows 95 |
+| `theme95.py` | habillage Windows 95 à gros boutons |
 | `app.py` | fenêtre, onglets Connexion et Cible |
 | `tab_guidage.py`, `tab_spectre.py` | les deux autres onglets |
 | `indi_client.py` | client INDI (images FITS des caméras, monture, impulsions) |
 | `vision.py` | étoiles, fente, étoile dans la fente, spectre, étalonnage |
 | `guider.py` | étalonnage du guidage, mise sur la fente, guidage |
-| `ekos_link.py` | lien avec KStars / Ekos (profils, recherche d'objets, par `gdbus`) |
+| `ekos_link.py` | lien avec KStars / Ekos : installation, lancement caché, profils, recherche d'objets (par `gdbus`) |
 | `sauvegarde.py` | FITS et .dat |
 | `widgets.py` | petits éléments d'affichage |
 | `catalogue.json` | objets du catalogue SpectroBox |

@@ -1,5 +1,6 @@
 """Lien avec KStars et Ekos par D-Bus (commande gdbus).
 
+- KStars : installation s'il manque, lancement caché (sans fenêtre) ou à l'écran, fermeture.
 - Ekos : liste des profils, choix du profil, démarrage, état.
 - KStars : recherche d'un objet par son nom (coordonnées du jour et J2000),
   centrage de la carte du ciel sur la cible.
@@ -7,8 +8,12 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
+import shutil
+import sqlite3
 import subprocess
+import threading
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import List, Optional
@@ -17,7 +22,14 @@ SERVICE = "org.kde.kstars"
 STATUS = {0: "à l'arrêt", 1: "en cours", 2: "prêt", 3: "erreur"}
 
 
+# Posé pendant que KStars démarre : tout appel autre que « ping » pendant le chargement de ses
+# catalogues le fait planter (KStars 3.6.2), d'où qu'il vienne (onglet Cible, minuterie…).
+DEMARRAGE = threading.Event()
+
+
 def _gdbus(path: str, method: str, *args: str, timeout: float = 5.0) -> Optional[str]:
+    if DEMARRAGE.is_set() and method != "org.freedesktop.DBus.Peer.Ping":
+        return None
     cmd = ["gdbus", "call", "--session", "--dest", SERVICE, "--object-path", path,
            "--method", method, *args]
     try:
@@ -38,6 +50,123 @@ def _first_int(out: Optional[str]) -> Optional[int]:
 
 def kstars_running() -> bool:
     return _gdbus("/KStars", "org.freedesktop.DBus.Peer.Ping") is not None
+
+
+# ------------------------------------------------------------------ installation et démarrage
+FLATPAK_ID = "org.kde.kstars"
+ESSAI_APT_PPA = "kstars-bleeding indi-3rdparty-drivers"   # dépôt INDI (mutlaqja) : tous les pilotes
+ESSAI_APT = "kstars indi-bin"                              # paquets de la distribution
+
+
+def _flatpak_kstars() -> bool:
+    if shutil.which("flatpak") is None:
+        return False
+    try:
+        r = subprocess.run(["flatpak", "info", FLATPAK_ID], capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
+
+
+def kstars_command() -> Optional[List[str]]:
+    """Commande qui lance KStars (installé par paquet ou par Flatpak), None s'il manque."""
+    if shutil.which("kstars"):
+        return ["kstars"]
+    if _flatpak_kstars():
+        return ["flatpak", "run", FLATPAK_ID]
+    return None
+
+
+def _ubuntu() -> bool:
+    try:
+        with open("/etc/os-release", encoding="utf-8", errors="replace") as f:
+            return any(l.strip().lower() in ("id=ubuntu", 'id="ubuntu"') for l in f)
+    except OSError:
+        return False
+
+
+def install_command() -> Optional[List[str]]:
+    """Commande qui télécharge et installe KStars, Ekos et INDI (demande le mot de passe par polkit)."""
+    if shutil.which("apt-get") and shutil.which("pkexec"):
+        ppa = ""
+        if shutil.which("add-apt-repository") and _ubuntu():
+            ppa = ("grep -rqs mutlaqja /etc/apt/sources.list /etc/apt/sources.list.d/ "
+                   "|| add-apt-repository -y ppa:mutlaqja/ppa || true; ")
+        script = ("export DEBIAN_FRONTEND=noninteractive; " + ppa + "apt-get update; "
+                  f"apt-get install -y {ESSAI_APT_PPA} || apt-get install -y {ESSAI_APT}")
+        return ["pkexec", "sh", "-c", script]
+    if shutil.which("dnf") and shutil.which("pkexec"):
+        return ["pkexec", "dnf", "install", "-y", "kstars", "indi-3rdparty-drivers"]
+    if shutil.which("pacman") and shutil.which("pkexec"):
+        return ["pkexec", "pacman", "-S", "--needed", "--noconfirm", "kstars"]
+    if shutil.which("flatpak"):
+        return ["flatpak", "install", "-y", "--user", "--noninteractive", "flathub", FLATPAK_ID]
+    return None
+
+
+def kstars_first_run() -> bool:
+    """Premier lancement de KStars : il pose des questions (lieu…), il faut le montrer."""
+    cfg = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "kstarsrc")
+    flat = os.path.expanduser(f"~/.var/app/{FLATPAK_ID}/config/kstarsrc")
+    return not (os.path.exists(cfg) or os.path.exists(flat))
+
+
+def start_kstars(hidden: bool, log_path: str) -> Optional[subprocess.Popen]:
+    """Lance KStars à part. Caché : aucune fenêtre (Qt « offscreen »), il reste pilotable par D-Bus."""
+    cmd = kstars_command()
+    if cmd is None:
+        return None
+    env = dict(os.environ)
+    env.pop("QT_QPA_PLATFORMTHEME", None)       # vidé par Spectro Ekos pour son propre habillage
+    if hidden:
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        if cmd[0] == "flatpak":
+            cmd = cmd[:2] + ["--env=QT_QPA_PLATFORM=offscreen"] + cmd[2:]
+    else:
+        env.pop("QT_QPA_PLATFORM", None)
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    out = open(log_path, "ab")
+    try:
+        return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                env=env, start_new_session=True)
+    finally:
+        out.close()
+
+
+def kstars_loaded(log_path: str, start: int) -> bool:
+    """KStars lancé par nous a fini de démarrer : son journal a passé le chargement des catalogues."""
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(start)
+            txt = f.read()
+    except OSError:
+        return False
+    return b"Loading comets" in txt or b"Loading asteroids" in txt
+
+
+def kstars_quit() -> bool:
+    """Ferme KStars proprement (arrête Ekos et INDI d'abord)."""
+    _gdbus("/KStars/Ekos", "org.kde.kstars.Ekos.stop")
+    return _gdbus("/KStars", "org.kde.KMainWindow.activateAction", "quit") is not None
+
+
+def profile_server(profile: str) -> tuple[str, int]:
+    """Machine et port du serveur INDI d'un profil Ekos (base de KStars), localhost:7624 par défaut."""
+    for base in (os.path.expanduser("~/.local/share/kstars/userdb.sqlite"),
+                 os.path.expanduser(f"~/.var/app/{FLATPAK_ID}/data/kstars/userdb.sqlite")):
+        if not os.path.exists(base):
+            continue
+        try:
+            con = sqlite3.connect(f"file:{base}?mode=ro", uri=True, timeout=2)
+            try:
+                row = con.execute("SELECT host, port FROM profile WHERE name = ?", (profile,)).fetchone()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+        if row:
+            return (row[0] or "localhost"), int(row[1] or 7624)
+    return "localhost", 7624
 
 
 # ------------------------------------------------------------------ Ekos
