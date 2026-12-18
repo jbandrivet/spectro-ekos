@@ -13,8 +13,8 @@ TITRE = "Spectro Ekos : mise à jour"
 
 
 class BoutonMaj(QPushButton):
-    trouve = pyqtSignal(str, str, bool)     # étiquette (vide = à jour), nouveautés, recherche silencieuse
-    echec = pyqtSignal(str, bool)
+    trouve = pyqtSignal(str, str)           # étiquette (vide = à jour), nouveautés
+    echec = pyqtSignal(str)
     installe = pyqtSignal(bool, str)        # réussi, message
 
     def __init__(self, occupe: Callable[[], bool], log: Callable[[str], None], parent=None) -> None:
@@ -22,6 +22,7 @@ class BoutonMaj(QPushButton):
         self._occupe, self._log = occupe, log
         self._fil = None
         self._tag = self._notes = ""
+        self._demandee = False              # recherche demandée par un clic : la réponse s'affiche
         self.setToolTip(f"Version {MAJ.version_locale()} : chercher une version plus récente sur Internet")
         self.clicked.connect(self._clic)
         self.trouve.connect(self._trouvee)
@@ -40,8 +41,11 @@ class BoutonMaj(QPushButton):
         self._fil.start()
 
     def chercher(self, silencieux: bool) -> None:
+        if not silencieux:
+            self._demandee = True
+            self.setText("Recherche…")
         if self._fil is not None and self._fil.is_alive():
-            return
+            return                          # recherche du démarrage en cours : sa réponse s'affichera
 
         def travail() -> None:
             try:
@@ -49,9 +53,9 @@ class BoutonMaj(QPushButton):
                 neuve = bool(tag) and MAJ.plus_recente(tag, MAJ.version_locale())
                 notes = MAJ.notes_version(tag) if neuve else ""
             except Exception as e:          # pas d'Internet, GitHub absent…
-                self.echec.emit(str(e), silencieux)
+                self.echec.emit(str(e))
                 return
-            self.trouve.emit(tag if neuve else "", notes, silencieux)
+            self.trouve.emit(tag if neuve else "", notes)
         self._lancer(travail)
 
     def _installer(self, tag: str) -> None:
@@ -70,13 +74,20 @@ class BoutonMaj(QPushButton):
         else:
             self.chercher(silencieux=False)
 
-    def _echec(self, erreur: str, silencieux: bool) -> None:
-        if not silencieux:
+    def _fin_recherche(self) -> bool:
+        """Remet le bouton en état ; True si la réponse est attendue à l'écran."""
+        demandee, self._demandee = self._demandee, False
+        self.setText("Mise à jour")
+        return demandee
+
+    def _echec(self, erreur: str) -> None:
+        if self._fin_recherche():
             QMessageBox.information(self.window(), TITRE, f"Impossible de joindre GitHub : {erreur}")
 
-    def _trouvee(self, tag: str, notes: str, silencieux: bool) -> None:
+    def _trouvee(self, tag: str, notes: str) -> None:
+        demandee = self._fin_recherche()
         if not tag:
-            if not silencieux:
+            if demandee:
                 QMessageBox.information(self.window(), TITRE,
                                         f"Spectro Ekos est à jour (version {MAJ.version_locale()}).")
             return
@@ -84,7 +95,7 @@ class BoutonMaj(QPushButton):
         self.setText(f"{tag} disponible")
         self.setStyleSheet("color: #006400;")
         self._log(f"Nouvelle version de Spectro Ekos ({tag}) : bouton en haut à droite")
-        if not silencieux:
+        if demandee:
             self._proposer()
 
     def _proposer(self) -> None:
