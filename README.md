@@ -33,8 +33,7 @@ puis, dans le dossier du téléchargement :
 sudo apt install ./spectro-ekos_all.deb
 ```
 
-Spectro Ekos est alors dans le menu des applications. Pour une nouvelle version :
-télécharger le nouveau .deb et refaire la même commande.
+Spectro Ekos est alors dans le menu des applications.
 
 ### Sans le .deb
 
@@ -52,6 +51,14 @@ venv/bin/python main.py
 ```
 
 Pour l'avoir dans le menu des applications : `./installer_lanceur.sh`.
+
+## Mise à jour
+
+Spectro Ekos regarde tout seul, au démarrage, s'il existe une version plus récente sur GitHub.
+Si oui, le bouton **Mise à jour** (en haut à droite) devient vert : un clic montre les nouveautés
+et installe. Avec le .deb, le mot de passe est demandé ; dossier cloné avec git : `git pull` ;
+dossier copié : l'ancienne version est gardée dans `.version_precedente/`. Les réglages ne sont
+pas touchés. La version 1.0.0 n'a pas ce bouton : refaire une fois l'installation du .deb.
 
 ## Essayer sans matériel
 
@@ -118,6 +125,7 @@ pas et attend.
 | `vision.py` | étoiles, fente, étoile dans la fente, spectre, étalonnage |
 | `guider.py` | étalonnage du guidage, mise sur la fente, guidage |
 | `ekos_link.py` | lien avec KStars / Ekos : installation, lancement caché, profils, recherche d'objets (par `gdbus`) |
+| `mise_a_jour.py`, `maj_bouton.py` | mise à jour depuis les versions publiées sur GitHub |
 | `sauvegarde.py` | FITS et .dat |
 | `widgets.py` | petits éléments d'affichage |
 | `catalogue.json` | objets du catalogue SpectroBox |
@@ -127,7 +135,8 @@ pas et attend.
 
 ## Publier une version
 
-Changer `VERSION`, envoyer sur GitHub, puis fabriquer le .deb et le joindre à la version :
+Changer `VERSION`, envoyer sur GitHub, puis fabriquer le .deb et le joindre à la version
+(sans lui, la mise à jour ne marche pas chez ceux qui ont installé le .deb) :
 
 ```bash
 mkdir -p dist && rustc -O paquet/faire_deb.rs -o dist/faire_deb && dist/faire_deb

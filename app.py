@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGridLayout, QGr
 import ekos_link as EK
 import theme95
 from indi_client import Camera, GuidePort, IndiClient, Mount
+from maj_bouton import BoutonMaj
 from widgets import Bus, set_state, state_label, title_label
 
 ICI = os.path.dirname(os.path.abspath(__file__))
@@ -746,6 +747,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.t_guide, "Fente et guidage")
         self.tabs.addTab(self.t_spec, "Spectre")
         self.t_spec.guidage = self.t_guide
+        self.b_maj = BoutonMaj(self._occupe, self.e.log)
+        self.tabs.setCornerWidget(self.b_maj, Qt.Corner.TopRightCorner)
         split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(self.tabs)
         self.journal = QPlainTextEdit()
@@ -765,6 +768,11 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(g)
         else:
             self.resize(1500, 1000)
+
+    def _occupe(self) -> bool:
+        """Guidage, étalonnage ou poses en cours."""
+        w = self.t_spec.worker
+        return self.t_guide.busy() or (w is not None and w.is_alive())
 
     def _log(self, msg: str) -> None:
         line = f"{time.strftime('%H:%M:%S')}  {msg}"
