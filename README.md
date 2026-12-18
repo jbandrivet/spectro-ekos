@@ -25,6 +25,19 @@ Site : https://jbandrivet.github.io/spectrobox/ekos.html
 
 ## Installer
 
+Sur Ubuntu 24.04 ou plus récent, Debian 13 ou plus récent : télécharger
+**[spectro-ekos_all.deb](https://github.com/jbandrivet/spectro-ekos/releases/latest/download/spectro-ekos_all.deb)**,
+puis, dans le dossier du téléchargement :
+
+```bash
+sudo apt install ./spectro-ekos_all.deb
+```
+
+Spectro Ekos est alors dans le menu des applications. Pour une nouvelle version :
+télécharger le nouveau .deb et refaire la même commande.
+
+### Sans le .deb
+
 Il faut un PC sous Linux et un Python 3 récent (essayé avec Python 3.14).
 KStars, Ekos et INDI sont installés par Spectro Ekos s'ils manquent :
 dépôt INDI (`ppa:mutlaqja/ppa`) sur Ubuntu, sinon paquets de la distribution
@@ -109,7 +122,17 @@ pas et attend.
 | `widgets.py` | petits éléments d'affichage |
 | `catalogue.json` | objets du catalogue SpectroBox |
 | `simulateur/indi_spectro_simu.py` | pilote INDI de simulation |
-| `installer_lanceur.sh` | ajoute le lanceur au menu |
+| `installer_lanceur.sh` | ajoute le lanceur au menu (sans le .deb) |
+| `paquet/` | fabrication du .deb (programme en Rust) |
+
+## Publier une version
+
+Changer `VERSION`, envoyer sur GitHub, puis fabriquer le .deb et le joindre à la version :
+
+```bash
+mkdir -p dist && rustc -O paquet/faire_deb.rs -o dist/faire_deb && dist/faire_deb
+gh release create vX.Y.Z dist/*.deb --title "Spectro Ekos X.Y.Z" --notes "ce qui change"
+```
 
 ## Licence
 

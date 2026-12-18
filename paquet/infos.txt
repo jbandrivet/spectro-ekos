@@ -1,0 +1,11 @@
+# Ce que faire_deb.rs met dans le paquet de Spectro Ekos
+Paquet: spectro-ekos
+Icone: spectro-ekos.svg
+Fichiers: *.py VERSION catalogue.json spectro-ekos.svg simulateur/indi_spectro_simu.py
+Depends: python3 (>= 3.11), python3-pyqt6, python3-pyqtgraph, python3-numpy, python3-scipy, python3-astropy, qt6-svg-plugins | libqt6svg6, libglib2.0-bin, pkexec | policykit-1, polkitd | policykit-1
+# KStars n'est pas exigé : l'appli l'installe elle-même s'il manque (dépôt INDI sur Ubuntu)
+Suggests: kstars, indi-bin
+Description: Spectroscopie sur la fente avec KStars et Ekos
+ Fenêtre à gros boutons branchée sur le serveur INDI d'Ekos : détection de la
+ fente, guidage de l'étoile sur la fente, série de poses, extraction et
+ étalonnage du spectre. Un simulateur permet d'essayer sans matériel.

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Spectro Ekos
+Comment=Fente, guidage sur la fente et spectres avec KStars / Ekos
+Exec=spectro-ekos
+Icon=spectro-ekos
+Terminal=false
+Categories=Education;Science;Astronomy;
+StartupWMClass=spectro-ekos
